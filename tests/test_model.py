@@ -97,6 +97,15 @@ class TestPreprocessing:
         assert hasattr(scaler, "scale_"), "Scaler not fitted (no scale_)"
         assert len(scaler.mean_) == len(FEATURE_COLUMNS)
 
+    def test_scaler_not_written_to_repo_models(self, synthetic_df):
+        """Tests must not overwrite the committed models/scaler.joblib."""
+        import phubb_free.model.preprocessing as preprocessing
+        from phubb_free.config import SCALER_FILE as REPO_SCALER_FILE
+
+        preprocess(synthetic_df)
+        assert preprocessing.SCALER_FILE != REPO_SCALER_FILE
+        assert preprocessing.SCALER_FILE.exists()
+
     def test_train_test_sizes_reasonable(self, synthetic_df):
         """Train should be ~80% and test ~20% of data."""
         result = preprocess(synthetic_df, test_size=0.2)
