@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import '../data/phub_event.dart';
@@ -34,8 +34,9 @@ class NudgeService extends ChangeNotifier {
   /// Minimum time between consecutive nudges to avoid annoyance.
   static const _cooldownDuration = Duration(minutes: 2);
 
-  /// In-app overlay dismiss timer.
-  static const _overlayDuration = Duration(seconds: 4);
+  /// In-app overlay dismiss timer. Long enough to read the message and tap
+  /// one of the feedback buttons (matches `LabelCollector.nudgeTimeout`).
+  static const _overlayDuration = Duration(seconds: 10);
 
   // ── State ──────────────────────────────────────────────────────
 
@@ -100,7 +101,7 @@ class NudgeService extends ChangeNotifier {
     }
 
     // 5. Quiet hours?
-    if (_isDuringQuietHours(settings)) return false;
+    if (settings.isQuietAt(DateTime.now())) return false;
 
     // 6. Cooldown?
     if (_lastNudgeTime != null &&
@@ -204,26 +205,6 @@ class NudgeService extends ChangeNotifier {
     }
 
     return _genericMessages[seed % _genericMessages.length];
-  }
-
-  // ── Quiet hours check ─────────────────────────────────────────
-
-  bool _isDuringQuietHours(SettingsController settings) {
-    final now = TimeOfDay.now();
-    final start = settings.quietStart;
-    final end = settings.quietEnd;
-
-    final nowMin = now.hour * 60 + now.minute;
-    final startMin = start.hour * 60 + start.minute;
-    final endMin = end.hour * 60 + end.minute;
-
-    if (startMin <= endMin) {
-      // Same-day range (e.g. 09:00 – 17:00)
-      return nowMin >= startMin && nowMin < endMin;
-    } else {
-      // Overnight range (e.g. 22:00 – 07:00)
-      return nowMin >= startMin || nowMin < endMin;
-    }
   }
 
   // ── Cleanup ───────────────────────────────────────────────────

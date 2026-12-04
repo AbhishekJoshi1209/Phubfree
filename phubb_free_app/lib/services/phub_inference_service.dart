@@ -124,6 +124,19 @@ class PhubInferenceService {
     return prob >= (threshold ?? _defaultThreshold);
   }
 
+  /// Training column names, in the order [buildFeatureVector] produces them
+  /// (`FEATURE_COLUMNS` in `phubb_free/model/preprocessing.py`).
+  static const inputFeatureNames = [
+    'unlock_freq_1h',
+    'app_switch_rate_1h',
+    'notif_count_1h',
+    'notif_resp_latency_mean_1h',
+    'notif_resp_latency_median_1h',
+    'hour_of_day',
+    'day_of_week',
+    'is_weekend',
+  ];
+
   /// Builds the 8-element raw feature vector from discrete sensor
   /// observations over the last hour, plus the current time.
   ///

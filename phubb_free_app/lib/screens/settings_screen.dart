@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 
 import 'dev/ble_field_test_screen.dart';
 
+import '../labels/label_store.dart';
 import '../state/settings_controller.dart';
 import '../state/theme_controller.dart';
 import '../theme/app_colors.dart';
@@ -462,8 +463,43 @@ class SettingsScreen extends StatelessWidget {
     SettingsController settings,
     Brightness b,
   ) {
+    final labels = context.watch<LabelStore>();
     return Column(
       children: [
+        Container(
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.surface,
+            borderRadius: BorderRadius.circular(AppSpacing.radiusMd),
+            border: Border.all(
+              color: AppColors.border(b),
+              width: AppSpacing.border,
+            ),
+          ),
+          child: SwitchListTile(
+            value: settings.checkInsEnabled,
+            onChanged: settings.setCheckInsEnabled,
+            title: Text(
+              'Help improve detection',
+              style: AppTextStyles.body(AppColors.textPrimary(b)),
+            ),
+            subtitle: Text(
+              'Up to 3 quick check-ins a day while someone is nearby. '
+              'Answers stay on this phone. '
+              '${labels.answeredCount} answered so far.',
+              style: AppTextStyles.bodySmall(AppColors.textSecondary(b)),
+            ),
+          ),
+        ),
+        const SizedBox(height: AppSpacing.sm),
+        _actionTile(
+          context: context,
+          icon: Icons.table_chart_outlined,
+          label: 'Export my answers',
+          subtitle: 'Save check-in and nudge answers as a CSV file',
+          onTap: () => _exportLabels(context, labels),
+          b: b,
+        ),
+        const SizedBox(height: AppSpacing.sm),
         _actionTile(
           context: context,
           icon: Icons.download_outlined,
@@ -542,6 +578,26 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
+  Future<void> _exportLabels(BuildContext context, LabelStore labels) async {
+    final messenger = ScaffoldMessenger.of(context);
+    if (labels.records.isEmpty) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('No answers to export yet.')),
+      );
+      return;
+    }
+    try {
+      final file = await labels.exportCsv();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Saved ${labels.records.length} rows to ${file.path}'),
+        ),
+      );
+    } on Object catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Export failed: $e')));
+    }
+  }
+
   Future<void> _confirmDelete(
     BuildContext context,
     SettingsController settings,
@@ -578,7 +634,9 @@ class SettingsScreen extends StatelessWidget {
       },
     );
     if (confirmed == true && context.mounted) {
+      final labels = context.read<LabelStore>();
       await settings.deleteAllData();
+      await labels.clear();
       if (context.mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text('All data deleted.')));

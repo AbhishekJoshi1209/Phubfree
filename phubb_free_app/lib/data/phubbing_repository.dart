@@ -132,11 +132,10 @@ class PhubbingRepository extends ChangeNotifier {
 
     final model = _inferenceService;
     if (model != null && model.isReady) {
-      _lastProbability = _aggregator.currentProbability(
-        model,
-        now: raw.timestamp,
-      );
+      final features = _aggregator.buildFeatures(now: raw.timestamp);
+      _lastProbability = model.predictProbability(features);
       event = event.copyWith(
+        modelFeatures: features,
         phubScore: _lastProbability,
         flagged: event.someoneNearby && _lastProbability >= flagThreshold,
       );

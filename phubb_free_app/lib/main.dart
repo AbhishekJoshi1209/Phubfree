@@ -6,6 +6,8 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:provider/provider.dart';
 
 import 'data/phubbing_repository.dart';
+import 'labels/label_collector.dart';
+import 'labels/label_store.dart';
 import 'screens/app_shell.dart';
 import 'screens/onboarding_screen.dart';
 import 'sensing/phone_event_source.dart';
@@ -42,6 +44,11 @@ void main() async {
 
   final nudgeService = NudgeService();
 
+  // In-app labelling: nudge feedback and occasional check-ins, stored on
+  // the device as training rows (see docs/in_app_labels.md).
+  final labelStore = await LabelStore.open();
+  final labelCollector = LabelCollector(store: labelStore);
+
   final repo = PhubbingRepository(source: createPhoneEventSource());
   repo.attachInferenceService(inferenceService);
   // Keep the flagging threshold in sync with the user's sensitivity slider.
@@ -58,6 +65,8 @@ void main() async {
       repo: repo,
       inferenceService: inferenceService,
       nudgeService: nudgeService,
+      labelStore: labelStore,
+      labelCollector: labelCollector,
     ),
   );
 }
@@ -68,6 +77,8 @@ class PhubbFreeApp extends StatelessWidget {
   final PhubbingRepository repo;
   final PhubInferenceService inferenceService;
   final NudgeService nudgeService;
+  final LabelStore labelStore;
+  final LabelCollector labelCollector;
 
   const PhubbFreeApp({
     super.key,
@@ -76,6 +87,8 @@ class PhubbFreeApp extends StatelessWidget {
     required this.repo,
     required this.inferenceService,
     required this.nudgeService,
+    required this.labelStore,
+    required this.labelCollector,
   });
 
   @override
@@ -88,6 +101,8 @@ class PhubbFreeApp extends StatelessWidget {
         ChangeNotifierProvider(create: (_) => PermissionService()),
         Provider<PhubInferenceService>.value(value: inferenceService),
         ChangeNotifierProvider.value(value: nudgeService),
+        ChangeNotifierProvider.value(value: labelStore),
+        ChangeNotifierProvider.value(value: labelCollector),
       ],
       child: Consumer<ThemeController>(
         builder: (context, theme, _) {
@@ -126,10 +141,17 @@ class _AppEntryState extends State<AppEntry> {
       if (!mounted) return;
       final nudge = context.read<NudgeService>();
       final settings = context.read<SettingsController>();
-      nudge.evaluate(
+      final delivered = nudge.evaluate(
         event: event,
-        probability: repo.lastProbability,
+        probability: event.phubScore ?? 0.0,
         settings: settings,
+      );
+      context.read<LabelCollector>().onEvent(
+        event: event,
+        nudgeDelivered: delivered,
+        threshold: repo.flagThreshold,
+        checkInsEnabled: settings.checkInsEnabled,
+        quietHours: settings.isQuietAt(DateTime.now()),
       );
     });
   }
