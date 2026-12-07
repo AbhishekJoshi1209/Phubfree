@@ -42,6 +42,67 @@ LABEL_COLUMN = "phubbing"
 # because "no notification" is semantically different from "average response."
 LATENCY_SENTINEL = -1.0
 
+# ─── Model inputs (feature transform v2) ──────────────────────────────────────
+# The app and the label export keep sending the 8 raw FEATURE_COLUMNS. The model
+# sees these derived inputs instead. The Dart port is
+# PhubInferenceService.modelInputs(); export_app_assets.py writes test vectors
+# so the two can be checked against each other.
+#
+# Why each change (user-grouped 5-fold CV, LR, proxy label):
+#   - app_switch_rate_1h dropped: 1 app-switch event in 53k rows, weight 0.
+#   - latency: log1p of the seconds plus a has_latency flag. With the -1
+#     sentinel and a std of ~4,300 s, "no data" was scaled to look like an
+#     average response.
+#   - unlock/notification counts: log1p (heavy right tail).
+#   - hour and weekday as sin/cos, so 23:00 is next to 00:00.
+#   AUC 0.586 -> 0.643, average precision 0.520 -> 0.577.
+FEATURE_TRANSFORM_VERSION = 2
+
+MODEL_INPUT_NAMES = [
+    "log_unlock_freq_1h",
+    "log_notif_count_1h",
+    "log_notif_resp_latency_mean_1h",
+    "log_notif_resp_latency_median_1h",
+    "has_notif_resp_latency",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
+    "is_weekend",
+]
+
+
+def model_inputs(raw) -> np.ndarray:
+    """Map raw feature rows (FEATURE_COLUMNS order) to MODEL_INPUT_NAMES.
+
+    Accepts a DataFrame with FEATURE_COLUMNS or an (n, 8) array. Missing
+    latency may be NaN (training data) or the -1 sentinel (the app).
+    """
+    if isinstance(raw, pd.DataFrame):
+        raw = raw[FEATURE_COLUMNS].to_numpy(dtype=np.float64)
+    raw = np.asarray(raw, dtype=np.float64)
+    if raw.ndim != 2 or raw.shape[1] != len(FEATURE_COLUMNS):
+        raise ValueError(f"expected (n, {len(FEATURE_COLUMNS)}) raw features, got {raw.shape}")
+
+    unlocks, _app_switch, notifs, lat_mean, lat_median, hour, dow, weekend = raw.T
+    has_latency = np.isfinite(lat_mean) & (lat_mean >= 0)
+
+    def log_latency(v):
+        return np.where(has_latency, np.log1p(np.clip(np.nan_to_num(v, nan=0.0), 0, None)), 0.0)
+
+    return np.column_stack([
+        np.log1p(np.clip(unlocks, 0, None)),
+        np.log1p(np.clip(notifs, 0, None)),
+        log_latency(lat_mean),
+        log_latency(lat_median),
+        has_latency.astype(np.float64),
+        np.sin(2 * np.pi * hour / 24),
+        np.cos(2 * np.pi * hour / 24),
+        np.sin(2 * np.pi * dow / 7),
+        np.cos(2 * np.pi * dow / 7),
+        weekend,
+    ])
+
 
 def preprocess(
     df: pd.DataFrame,
@@ -63,11 +124,14 @@ def preprocess(
     Returns
     -------
     dict with keys:
-        X_train, X_test       — scaled feature arrays (np.ndarray)
+        X_train, X_test       — scaled model-input arrays (np.ndarray)
         y_train, y_test       — label arrays (np.ndarray)
         train_users, test_users — lists of user_ids in each split
-        feature_names          — ordered list of feature column names
+        feature_names          — MODEL_INPUT_NAMES (columns of X_*)
+        raw_feature_names      — FEATURE_COLUMNS (what the app sends)
         scaler                 — the fitted StandardScaler
+        X_all_raw, y_all, groups — every row, unscaled raw features, for
+                                   user-grouped cross-validation
     """
     print("\n[Preprocessing] Starting feature preprocessing ...")
 
@@ -105,8 +169,8 @@ def preprocess(
     print(f"[Preprocessing]   User leakage check: PASSED (0 overlapping users)")
 
     # ── 4. Extract feature matrices and labels ────────────────────────────
-    X_train = train_df[FEATURE_COLUMNS].values.astype(np.float64)
-    X_test = test_df[FEATURE_COLUMNS].values.astype(np.float64)
+    X_train = model_inputs(train_df[FEATURE_COLUMNS])
+    X_test = model_inputs(test_df[FEATURE_COLUMNS])
     y_train = train_df[LABEL_COLUMN].values.astype(np.int32)
     y_test = test_df[LABEL_COLUMN].values.astype(np.int32)
 
@@ -120,7 +184,7 @@ def preprocess(
     X_train = scaler.fit_transform(X_train)
     X_test = scaler.transform(X_test)
 
-    print(f"[Preprocessing]   StandardScaler fitted on train data ({len(FEATURE_COLUMNS)} features)")
+    print(f"[Preprocessing]   StandardScaler fitted on train data ({len(MODEL_INPUT_NAMES)} model inputs)")
 
     # ── 6. Save scaler for downstream use (on-device inference) ───────────
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
@@ -134,6 +198,10 @@ def preprocess(
         "y_test": y_test,
         "train_users": train_users,
         "test_users": test_users,
-        "feature_names": FEATURE_COLUMNS,
+        "feature_names": MODEL_INPUT_NAMES,
+        "raw_feature_names": FEATURE_COLUMNS,
         "scaler": scaler,
+        "X_all_raw": df[FEATURE_COLUMNS].to_numpy(dtype=np.float64),
+        "y_all": df[LABEL_COLUMN].to_numpy(dtype=np.int32),
+        "groups": df["user_id"].to_numpy(),
     }

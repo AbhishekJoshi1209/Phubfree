@@ -6,7 +6,10 @@ Export the trained model into the Flutter app's assets.
 1. Ensures ``models/model_metadata.json`` carries the logistic-regression
    ``weights``, ``bias`` and ``latency_sentinel`` the app needs for pure-Dart
    inference (backfilled from ``best_model.joblib`` if Stage 2 predates them).
-2. Copies ``model_metadata.json`` and ``phubbing_detector.tflite`` into
+2. For feature transform v2, writes ``test_vectors``: raw feature rows with
+   the probability the Python pipeline gives them. The Dart tests replay them
+   so the on-device transform can never silently drift from training.
+3. Copies ``model_metadata.json`` and ``phubbing_detector.tflite`` into
    ``phubb_free_app/assets/models/`` so the two copies can never drift apart.
    Never hand-edit the copies in the app; re-run this script instead.
 """
@@ -23,9 +26,33 @@ from phubb_free.config import (
     SKLEARN_BEST_MODEL_FILE,
     TFLITE_MODEL_FILE,
 )
-from phubb_free.model.preprocessing import LATENCY_SENTINEL
+import numpy as np
+
+from phubb_free.model.preprocessing import LATENCY_SENTINEL, model_inputs
 
 APP_ASSETS_DIR = PROJECT_ROOT / "phubb_free_app" / "assets" / "models"
+
+# Raw rows (FEATURE_COLUMNS order) covering the transform's edge cases:
+# no latency (sentinel), midnight wrap, weekend, zero and heavy counts.
+PARITY_RAW_ROWS = [
+    [0, 0, 0, LATENCY_SENTINEL, LATENCY_SENTINEL, 0, 0, 0],
+    [5, 0, 3, 12.0, 10.0, 14, 2, 0],
+    [40, 1, 60, 300.0, 45.5, 23, 6, 1],
+    [11, 0, 16, 551.7, 421.2, 13, 3, 0],
+    [87, 0, 97, 7200.0, 3600.0, 8, 5, 1],
+]
+
+
+def predict_from_metadata(metadata: dict, raw_rows) -> np.ndarray:
+    """Reference implementation of the app's inference, from metadata only."""
+    X = np.asarray(raw_rows, dtype=np.float64)
+    if metadata.get("feature_transform", 1) >= 2:
+        X = model_inputs(X)
+    mean = np.asarray(metadata["scaler_mean"])
+    scale = np.asarray(metadata["scaler_scale"])
+    z = np.where(scale == 0, 0.0, (X - mean) / np.where(scale == 0, 1.0, scale))
+    logit = z @ np.asarray(metadata["weights"]) + metadata["bias"]
+    return 1.0 / (1.0 + np.exp(-logit))
 
 
 def ensure_inference_params(metadata: dict, model_file: Path) -> dict:
@@ -48,6 +75,13 @@ def ensure_inference_params(metadata: dict, model_file: Path) -> dict:
     for key in ("weights", "scaler_mean", "scaler_scale"):
         if len(out[key]) != n:
             raise ValueError(f"{key} has {len(out[key])} values, expected {n}")
+
+    if out.get("feature_transform", 1) >= 2:
+        probs = predict_from_metadata(out, PARITY_RAW_ROWS)
+        out["test_vectors"] = [
+            {"raw": [float(v) for v in row], "probability": float(p)}
+            for row, p in zip(PARITY_RAW_ROWS, probs)
+        ]
     return out
 
 

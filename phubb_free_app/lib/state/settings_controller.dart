@@ -25,6 +25,25 @@ class SettingsController extends ChangeNotifier {
   bool _onboardingComplete = false;
   bool get onboardingComplete => _onboardingComplete;
 
+  // ── Check-ins (in-app labelling) ─────────────────────────────
+  bool _checkInsEnabled = true;
+
+  /// Whether the app may occasionally ask "were you ignoring someone?"
+  /// while someone is near. Answers stay on the device.
+  bool get checkInsEnabled => _checkInsEnabled;
+
+  /// True when [now] falls inside the quiet-hours range (which may wrap
+  /// past midnight).
+  bool isQuietAt(DateTime now) {
+    final nowMin = now.hour * 60 + now.minute;
+    final startMin = _quietStart.hour * 60 + _quietStart.minute;
+    final endMin = _quietEnd.hour * 60 + _quietEnd.minute;
+    if (startMin <= endMin) {
+      return nowMin >= startMin && nowMin < endMin;
+    }
+    return nowMin >= startMin || nowMin < endMin;
+  }
+
   /// Load persisted settings.
   Future<void> load() async {
     final prefs = await SharedPreferences.getInstance();
@@ -37,7 +56,15 @@ class SettingsController extends ChangeNotifier {
     _whitelistedApps =
         prefs.getStringList('whitelisted_apps') ?? ['Maps', 'Phone', 'Camera'];
     _onboardingComplete = prefs.getBool('onboarding_complete') ?? false;
+    _checkInsEnabled = prefs.getBool('check_ins_enabled') ?? true;
     notifyListeners();
+  }
+
+  Future<void> setCheckInsEnabled(bool value) async {
+    _checkInsEnabled = value;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('check_ins_enabled', value);
   }
 
   Future<void> setNudgeSensitivity(double value) async {
@@ -102,6 +129,7 @@ class SettingsController extends ChangeNotifier {
     _quietEnd = const TimeOfDay(hour: 7, minute: 0);
     _whitelistedApps = ['Maps', 'Phone', 'Camera'];
     _onboardingComplete = false;
+    _checkInsEnabled = true;
     notifyListeners();
   }
 

@@ -59,3 +59,36 @@ def test_rejects_dimension_mismatch(model_dir):
     meta_file.write_text(json.dumps(meta))
     with pytest.raises(ValueError, match="scaler_mean"):
         _export(tmp_path)
+
+
+def test_v2_metadata_gets_test_vectors(tmp_path):
+    from phubb_free.export_app_assets import PARITY_RAW_ROWS, predict_from_metadata
+    from phubb_free.model.preprocessing import MODEL_INPUT_NAMES
+
+    n = len(MODEL_INPUT_NAMES)
+    rng = np.random.default_rng(1)
+    meta = {
+        "feature_transform": 2,
+        "feature_names": MODEL_INPUT_NAMES,
+        "scaler_mean": rng.normal(size=n).tolist(),
+        "scaler_scale": (rng.random(n) + 0.5).tolist(),
+        "weights": rng.normal(size=n).tolist(),
+        "bias": 0.1,
+        "default_threshold": 0.5,
+    }
+    (tmp_path / "model_metadata.json").write_text(json.dumps(meta))
+    (tmp_path / "phubbing_detector.tflite").write_bytes(b"TFL3")
+    dest = _export(tmp_path)
+
+    out = json.loads((dest / "model_metadata.json").read_text())
+    vectors = out["test_vectors"]
+    assert [v["raw"] for v in vectors] == [[float(x) for x in r] for r in PARITY_RAW_ROWS]
+    np.testing.assert_allclose(
+        [v["probability"] for v in vectors], predict_from_metadata(meta, PARITY_RAW_ROWS)
+    )
+
+
+def test_v1_metadata_has_no_test_vectors(model_dir):
+    tmp_path, _ = model_dir
+    dest = _export(tmp_path)
+    assert "test_vectors" not in json.loads((dest / "model_metadata.json").read_text())

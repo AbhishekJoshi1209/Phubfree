@@ -204,9 +204,21 @@ battery stats).
 
 ### Phase 5 — On-device personalization (Stage 4, ≈1 week)
 
-Only features with non-zero weight and a behavioural meaning are personalized: indices **0, 2, 3, 4**
-(unlocks, notification count, latency mean and median). App-switch (weight 0) and calendar features keep the
-population scaler.
+> **Started early: in-app labelling** (branch `in-app-labelling`). The training label is
+> `phubbing = proximity_flag`, so the model only estimates "someone is near". The app now asks for real
+> labels: Fair / It was fine / I'm alone buttons on each nudge, plus up to 3 check-ins a day while someone is
+> near (asked regardless of the model score). Rows are stored on the device with the 8 raw features and can be
+> exported as CSV. See `docs/in_app_labels.md`. 5.3 should read these answers instead of `nudges.outcome`.
+
+Only features with a behavioural meaning are personalized: the model inputs **log unlocks, log notification
+count, log latency mean and median** (indices 0–3 of `MODEL_INPUT_NAMES`, i.e. after feature transform v2, so the
+baseline is tracked in log space). The latency flag and calendar inputs keep the population scaler.
+
+> **Feature transform v2** (branch `model-pipeline-fixes`): the app still sends the 8 raw features, but the model
+> sees 10 derived inputs: app-switch dropped, log1p counts and latencies plus a has-latency flag, and sin/cos hour and
+> weekday. Python `model_inputs()` and Dart `PhubInferenceService.modelInputs()` are checked against each other with
+> `test_vectors` in the metadata. User-grouped 5-fold CV now drives model selection: LR AUC 0.586 → 0.643.
+> Re-run `python -m phubb_free.run_stage2` and then `python -m phubb_free.export_app_assets` after any change.
 
 | Task | Roadmap | Notes |
 |---|---|---|

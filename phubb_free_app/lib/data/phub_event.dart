@@ -28,6 +28,11 @@ class PhubEvent {
   /// True when this event counts as a possible phubbing moment.
   final bool flagged;
 
+  /// Raw model inputs the score was computed from (see
+  /// `PhubInferenceService.inputFeatureNames`), kept so a user's label for this
+  /// moment can become a training row.
+  final List<double>? modelFeatures;
+
   const PhubEvent({
     required this.id,
     required this.type,
@@ -39,11 +44,16 @@ class PhubEvent {
     this.responseLatencySec,
     this.phubScore,
     this.flagged = false,
+    this.modelFeatures,
   });
 
   bool get someoneNearby => proximity == ProximityState.near;
 
-  PhubEvent copyWith({double? phubScore, bool? flagged}) => PhubEvent(
+  PhubEvent copyWith({
+    double? phubScore,
+    bool? flagged,
+    List<double>? modelFeatures,
+  }) => PhubEvent(
     id: id,
     type: type,
     timestamp: timestamp,
@@ -54,6 +64,7 @@ class PhubEvent {
     responseLatencySec: responseLatencySec,
     phubScore: phubScore ?? this.phubScore,
     flagged: flagged ?? this.flagged,
+    modelFeatures: modelFeatures ?? this.modelFeatures,
   );
 
   /// Human-friendly one-line description.
