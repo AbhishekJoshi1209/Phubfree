@@ -9,46 +9,53 @@
   Test samples:  19,554
   Train users:   49
   Test users:    13
-  Features:      8
+  Model inputs:  10 (feature transform v2 of 8 raw features)
 
   * Selected model: Logistic Regression
-    Reason: LR F1 (0.5727) is within 2% of GBT F1 (0.5354); prefer LR for simplicity and cleaner TFLite conversion
+    Reason: LR CV AUC (0.6426) is within 0.02 of or above GBT (0.5967); LR runs in pure Dart on the device
 
 --------------------------------------------------
   Logistic Regression - Evaluation Results
 --------------------------------------------------
-  Accuracy:   0.5672
-  Precision:  0.5163
-  Recall:     0.6429
-  F1 Score:   0.5727
-  AUC-ROC:    0.5900
+  Accuracy:   0.6025
+  Precision:  0.5431
+  Recall:     0.7504
+  F1 Score:   0.6301
+  AUC-ROC:    0.6409
 
   Classification Report:
                  precision    recall  f1-score   support
 
-no_phubbing (0)       0.63      0.50      0.56     10732
-   phubbing (1)       0.52      0.64      0.57      8822
+no_phubbing (0)       0.70      0.48      0.57     10732
+   phubbing (1)       0.54      0.75      0.63      8822
 
-       accuracy                           0.57     19554
-      macro avg       0.57      0.57      0.57     19554
-   weighted avg       0.58      0.57      0.57     19554
+       accuracy                           0.60     19554
+      macro avg       0.62      0.62      0.60     19554
+   weighted avg       0.63      0.60      0.60     19554
 
 
 --------------------------------------------------
   Gradient-Boosted Trees - Evaluation Results
 --------------------------------------------------
-  Accuracy:   0.5515
-  Precision:  0.5026
-  Recall:     0.5728
-  F1 Score:   0.5354
-  AUC-ROC:    0.5560
+  Accuracy:   0.5624
+  Precision:  0.5131
+  Recall:     0.5888
+  F1 Score:   0.5483
+  AUC-ROC:    0.5708
 
   Classification Report:
                  precision    recall  f1-score   support
 
-no_phubbing (0)       0.60      0.53      0.57     10732
-   phubbing (1)       0.50      0.57      0.54      8822
+no_phubbing (0)       0.62      0.54      0.58     10732
+   phubbing (1)       0.51      0.59      0.55      8822
 
-       accuracy                           0.55     19554
-      macro avg       0.55      0.55      0.55     19554
-   weighted avg       0.56      0.55      0.55     19554
+       accuracy                           0.56     19554
+      macro avg       0.56      0.56      0.56     19554
+   weighted avg       0.57      0.56      0.56     19554
+
+
+--------------------------------------------------
+  User-grouped cross-validation (model selection uses these)
+--------------------------------------------------
+  logistic_regression      AUC 0.6426 ± 0.0962 | AP 0.5766 | F1@0.5 0.5455 | best F1 0.6476 at threshold 0.261
+  gradient_boosted_trees   AUC 0.5967 ± 0.0324 | AP 0.5424 | F1@0.5 0.5076 | best F1 0.6413 at threshold 0.000

@@ -13,8 +13,9 @@ Both models are evaluated on a held-out test set (user-level split) using:
     - ROC curve (both models on same plot)
     - Feature importance bar chart
 
-Model selection: higher F1 wins. If within 2% F1, prefer LR for simplicity
-and cleaner TFLite export.
+Model selection uses user-grouped 5-fold CV AUC (a single split is too noisy
+with ~60 users). GBT must beat LR by > 0.02; otherwise LR, which the app runs
+in pure Dart.
 
 ═══════════════════════════════════════════════════════════════════════════════
 IMPORTANT - PROXY LABEL CAVEAT:
@@ -38,8 +39,12 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.model_selection import GroupKFold
+from sklearn.preprocessing import StandardScaler
 from sklearn.metrics import (
     accuracy_score,
+    average_precision_score,
+    precision_recall_curve,
     precision_score,
     recall_score,
     f1_score,
@@ -49,6 +54,7 @@ from sklearn.metrics import (
     roc_curve,
 )
 
+from phubb_free.model.preprocessing import FEATURE_TRANSFORM_VERSION, LATENCY_SENTINEL
 from phubb_free.config import (
     MODELS_DIR,
     SKLEARN_LR_MODEL_FILE,
@@ -85,6 +91,92 @@ def _evaluate_model(model, X_test, y_test, model_name: str) -> dict:
         ),
     }
     return metrics
+
+
+def _make_lr() -> LogisticRegression:
+    return LogisticRegression(
+        max_iter=1000,
+        solver="lbfgs",
+        class_weight="balanced",  # Handle any residual class imbalance
+        random_state=42,
+        C=1.0,
+    )
+
+
+def _make_gbt() -> HistGradientBoostingClassifier:
+    return HistGradientBoostingClassifier(
+        max_iter=200,
+        max_depth=6,
+        learning_rate=0.1,
+        min_samples_leaf=20,
+        max_leaf_nodes=31,
+        class_weight="balanced",
+        random_state=42,
+        early_stopping=True,
+        validation_fraction=0.1,
+        n_iter_no_change=15,
+        verbose=0,
+    )
+
+
+def cross_validate_by_user(
+    X_raw: np.ndarray,
+    y: np.ndarray,
+    groups: np.ndarray,
+    n_splits: int = 5,
+) -> dict:
+    """User-grouped k-fold CV for both models on the v2 model inputs.
+
+    With ~60 users a single 80/20 split swings by several AUC points
+    depending on which users land in the test set, so model choices are
+    made on these fold averages instead. The scaler is refit per fold.
+
+    Returns {model_key: {auc_mean, auc_std, ap_mean, f1_mean, ...}} and,
+    for LR, the threshold that maximises F1 over the out-of-fold scores.
+    """
+    from phubb_free.model.preprocessing import model_inputs
+
+    X = model_inputs(X_raw)
+    n_splits = min(n_splits, len(np.unique(groups)))
+    results = {}
+    for key, make in (("logistic_regression", _make_lr), ("gradient_boosted_trees", _make_gbt)):
+        aucs, aps, f1s = [], [], []
+        oof = np.zeros(len(y))
+        for tr, te in GroupKFold(n_splits=n_splits).split(X, y, groups):
+            scaler = StandardScaler().fit(X[tr])
+            model = make().fit(scaler.transform(X[tr]), y[tr])
+            p = model.predict_proba(scaler.transform(X[te]))[:, 1]
+            oof[te] = p
+            if len(np.unique(y[te])) == 2:
+                aucs.append(roc_auc_score(y[te], p))
+                aps.append(average_precision_score(y[te], p))
+            f1s.append(f1_score(y[te], p >= 0.5, zero_division=0))
+        precision, recall, thresholds = precision_recall_curve(y, oof)
+        f1_curve = 2 * precision * recall / np.clip(precision + recall, 1e-12, None)
+        best = int(np.argmax(f1_curve[:-1])) if len(thresholds) else 0
+        results[key] = {
+            "folds": n_splits,
+            "auc_mean": float(np.mean(aucs)) if aucs else float("nan"),
+            "auc_std": float(np.std(aucs)) if aucs else float("nan"),
+            "ap_mean": float(np.mean(aps)) if aps else float("nan"),
+            "f1_at_0_5_mean": float(np.mean(f1s)),
+            "best_f1_threshold": float(thresholds[best]) if len(thresholds) else 0.5,
+            "best_f1": float(f1_curve[best]) if len(thresholds) else float("nan"),
+        }
+    return results
+
+
+def _format_cv(cv: dict) -> str:
+    lines = [f"\n{'-' * 50}", "  User-grouped cross-validation (model selection uses these)", f"{'-' * 50}"]
+    for key, m in cv.items():
+        lines.append(
+            f"  {key:24s} AUC {m['auc_mean']:.4f} ± {m['auc_std']:.4f} | "
+            f"AP {m['ap_mean']:.4f} | F1@0.5 {m['f1_at_0_5_mean']:.4f} | "
+            f"best F1 {m['best_f1']:.4f} at threshold {m['best_f1_threshold']:.3f}"
+        )
+    text = "\n".join(lines)
+    print(text)
+    return text
 
 
 def _print_metrics(metrics: dict) -> str:
@@ -251,13 +343,7 @@ def train_and_evaluate(preprocessed: dict) -> dict:
     # ══════════════════════════════════════════════════════════════════════
     print("\n[Training] Training Logistic Regression ...")
     t0 = time.time()
-    model_lr = LogisticRegression(
-        max_iter=1000,
-        solver="lbfgs",
-        class_weight="balanced",  # Handle any residual class imbalance
-        random_state=42,
-        C=1.0,
-    )
+    model_lr = _make_lr()
     model_lr.fit(X_train, y_train)
     lr_time = time.time() - t0
     print(f"[Training]   LR trained in {lr_time:.2f}s")
@@ -274,19 +360,7 @@ def train_and_evaluate(preprocessed: dict) -> dict:
     # ══════════════════════════════════════════════════════════════════════
     print("\n[Training] Training HistGradientBoostingClassifier ...")
     t0 = time.time()
-    model_gbt = HistGradientBoostingClassifier(
-        max_iter=200,
-        max_depth=6,
-        learning_rate=0.1,
-        min_samples_leaf=20,
-        max_leaf_nodes=31,
-        class_weight="balanced",
-        random_state=42,
-        early_stopping=True,
-        validation_fraction=0.1,
-        n_iter_no_change=15,
-        verbose=0,
-    )
+    model_gbt = _make_gbt()
     model_gbt.fit(X_train, y_train)
     gbt_time = time.time() - t0
     print(f"[Training]   GBT trained in {gbt_time:.2f}s")
@@ -299,25 +373,37 @@ def train_and_evaluate(preprocessed: dict) -> dict:
     print(f"[Training]   GBT model saved: {SKLEARN_GBT_MODEL_FILE}")
 
     # ══════════════════════════════════════════════════════════════════════
-    # MODEL SELECTION
+    # USER-GROUPED CROSS-VALIDATION
     # ══════════════════════════════════════════════════════════════════════
-    f1_diff = metrics_gbt["f1"] - metrics_lr["f1"]
-    print(f"\n[Selection] F1 difference (GBT - LR): {f1_diff:+.4f}")
+    print("\n[CV] Running user-grouped cross-validation ...")
+    cv = cross_validate_by_user(
+        preprocessed["X_all_raw"], preprocessed["y_all"], preprocessed["groups"]
+    )
+    report_lines.append(_format_cv(cv))
+    cv_lr, cv_gbt = cv["logistic_regression"], cv["gradient_boosted_trees"]
 
-    # If GBT is >2% better in F1, prefer it. Otherwise prefer LR for
-    # simplicity and cleaner TFLite export path.
-    if f1_diff > 0.02:
+    # ══════════════════════════════════════════════════════════════════════
+    # MODEL SELECTION (on CV AUC, not the single split)
+    # ══════════════════════════════════════════════════════════════════════
+    auc_diff = cv_gbt["auc_mean"] - cv_lr["auc_mean"]
+    print(f"\n[Selection] CV AUC difference (GBT - LR): {auc_diff:+.4f}")
+
+    # GBT must beat LR by > 0.02 CV AUC; otherwise prefer LR, which the app
+    # can run in pure Dart.
+    if auc_diff > 0.02:
         best_name = "Gradient-Boosted Trees"
         best_model = model_gbt
         best_file = SKLEARN_GBT_MODEL_FILE
-        selection_reason = f"GBT F1 ({metrics_gbt['f1']:.4f}) exceeds LR F1 ({metrics_lr['f1']:.4f}) by >{0.02:.0%}"
+        selection_reason = (
+            f"GBT CV AUC ({cv_gbt['auc_mean']:.4f}) exceeds LR ({cv_lr['auc_mean']:.4f}) by > 0.02"
+        )
     else:
         best_name = "Logistic Regression"
         best_model = model_lr
         best_file = SKLEARN_LR_MODEL_FILE
         selection_reason = (
-            f"LR F1 ({metrics_lr['f1']:.4f}) is within 2% of GBT F1 ({metrics_gbt['f1']:.4f}); "
-            f"prefer LR for simplicity and cleaner TFLite conversion"
+            f"LR CV AUC ({cv_lr['auc_mean']:.4f}) is within 0.02 of or above GBT "
+            f"({cv_gbt['auc_mean']:.4f}); LR runs in pure Dart on the device"
         )
 
     print(f"[Selection] * Best model: {best_name}")
@@ -360,7 +446,8 @@ def train_and_evaluate(preprocessed: dict) -> dict:
         f"  Test samples:  {len(preprocessed['X_test']):,}",
         f"  Train users:   {len(preprocessed['train_users'])}",
         f"  Test users:    {len(preprocessed['test_users'])}",
-        f"  Features:      {len(feature_names)}",
+        f"  Model inputs:  {len(feature_names)} (feature transform v2 of "
+        f"{len(preprocessed['raw_feature_names'])} raw features)",
         "",
         f"  * Selected model: {best_name}",
         f"    Reason: {selection_reason}",
@@ -375,6 +462,8 @@ def train_and_evaluate(preprocessed: dict) -> dict:
     metadata = {
         "selected_model": best_name,
         "selection_reason": selection_reason,
+        "feature_transform": FEATURE_TRANSFORM_VERSION,
+        "raw_feature_names": preprocessed["raw_feature_names"],
         "feature_names": feature_names,
         "scaler_mean": scaler.mean_.tolist(),
         "scaler_scale": scaler.scale_.tolist(),
@@ -389,6 +478,7 @@ def train_and_evaluate(preprocessed: dict) -> dict:
                 "auc_roc": metrics_gbt["auc_roc"],
                 "accuracy": metrics_gbt["accuracy"],
             },
+            "cross_validation": cv,
         },
         "proxy_label_note": (
             "All metrics are evaluated against a constructed proxy label "
@@ -400,8 +490,6 @@ def train_and_evaluate(preprocessed: dict) -> dict:
     # The Flutter app runs inference in pure Dart from these parameters
     # (see phubb_free/export_app_assets.py). Only a linear model has them.
     if hasattr(best_model, "coef_"):
-        from phubb_free.model.preprocessing import LATENCY_SENTINEL
-
         metadata["weights"] = best_model.coef_.ravel().tolist()
         metadata["bias"] = float(best_model.intercept_.ravel()[0])
         metadata["latency_sentinel"] = LATENCY_SENTINEL
@@ -413,6 +501,7 @@ def train_and_evaluate(preprocessed: dict) -> dict:
         "best_model": best_model,
         "metrics_lr": metrics_lr,
         "metrics_gbt": metrics_gbt,
+        "cv": cv,
         "model_lr": model_lr,
         "model_gbt": model_gbt,
     }

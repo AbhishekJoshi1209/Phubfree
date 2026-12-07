@@ -46,9 +46,69 @@ void main() {
       expect(prob, lessThanOrEqualTo(1.0));
     });
 
-    test('high activity near mean produces ~0.5 probability', () {
-      // Features near training mean should produce logit ≈ bias ≈ 0.026,
-      // yielding probability ≈ sigmoid(0.026) ≈ 0.506
+    test('matches the Python pipeline on its test vectors', () {
+      expect(service.testVectors, isNotEmpty);
+      for (final v in service.testVectors) {
+        expect(
+          service.predictProbability(v.raw),
+          closeTo(v.probability, 1e-9),
+          reason: 'raw ${v.raw}',
+        );
+      }
+    });
+
+    test(
+      'model inputs: sentinel latency, midnight wrap, app switch unused',
+      () {
+        final noLatency = PhubInferenceService.modelInputs([
+          5,
+          0,
+          3,
+          -1,
+          -1,
+          14,
+          2,
+          0,
+        ]);
+        expect(noLatency.length, service.modelInputNames.length);
+        expect(noLatency[2], 0.0);
+        expect(noLatency[4], 0.0); // has_notif_resp_latency
+        expect(
+          PhubInferenceService.modelInputs([5, 0, 3, 12, 10, 14, 2, 0])[4],
+          1.0,
+        );
+        expect(
+          PhubInferenceService.modelInputs([5, 9, 3, 12, 10, 14, 2, 0]),
+          PhubInferenceService.modelInputs([5, 0, 3, 12, 10, 14, 2, 0]),
+        );
+        double dist(List<double> a, List<double> b) =>
+            (a[5] - b[5]).abs() + (a[6] - b[6]).abs();
+        final h0 = PhubInferenceService.modelInputs([0, 0, 0, -1, -1, 0, 0, 0]);
+        final h23 = PhubInferenceService.modelInputs([
+          0,
+          0,
+          0,
+          -1,
+          -1,
+          23,
+          0,
+          0,
+        ]);
+        final h12 = PhubInferenceService.modelInputs([
+          0,
+          0,
+          0,
+          -1,
+          -1,
+          12,
+          0,
+          0,
+        ]);
+        expect(dist(h23, h0), lessThan(dist(h12, h0)));
+      },
+    );
+
+    test('typical hour produces a mid-range probability', () {
       final prob = service.predictProbability([
         11.17,
         0.0,
@@ -59,7 +119,7 @@ void main() {
         3.02,
         0.27,
       ]);
-      expect(prob, closeTo(0.506, 0.05));
+      expect(prob, inInclusiveRange(0.3, 0.8));
     });
 
     test('very high unlock frequency increases phubbing probability', () {
@@ -83,7 +143,7 @@ void main() {
         3.02,
         0.0,
       ]);
-      // Weight for unlock_freq_1h is positive (0.773), so more unlocks → higher prob.
+      // Weight for log_unlock_freq_1h is positive, so more unlocks → higher prob.
       expect(highUnlock, greaterThan(baseline));
     });
 

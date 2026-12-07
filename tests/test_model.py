@@ -16,6 +16,8 @@ from phubb_free.model.preprocessing import (
     FEATURE_COLUMNS,
     LABEL_COLUMN,
     LATENCY_SENTINEL,
+    MODEL_INPUT_NAMES,
+    model_inputs,
 )
 
 
@@ -84,10 +86,12 @@ class TestPreprocessing:
         assert all_users == split_users, "Some users are missing from the split"
 
     def test_feature_count_matches(self, synthetic_df):
-        """Output feature count should match FEATURE_COLUMNS."""
+        """Output columns should match the v2 model inputs."""
         result = preprocess(synthetic_df)
-        assert result["X_train"].shape[1] == len(FEATURE_COLUMNS)
-        assert result["X_test"].shape[1] == len(FEATURE_COLUMNS)
+        assert result["X_train"].shape[1] == len(MODEL_INPUT_NAMES)
+        assert result["X_test"].shape[1] == len(MODEL_INPUT_NAMES)
+        assert result["feature_names"] == MODEL_INPUT_NAMES
+        assert result["raw_feature_names"] == FEATURE_COLUMNS
 
     def test_scaler_is_fitted(self, synthetic_df):
         """The scaler should be fitted (have mean_ and scale_ attributes)."""
@@ -95,7 +99,7 @@ class TestPreprocessing:
         scaler = result["scaler"]
         assert hasattr(scaler, "mean_"), "Scaler not fitted (no mean_)"
         assert hasattr(scaler, "scale_"), "Scaler not fitted (no scale_)"
-        assert len(scaler.mean_) == len(FEATURE_COLUMNS)
+        assert len(scaler.mean_) == len(MODEL_INPUT_NAMES)
 
     def test_scaler_not_written_to_repo_models(self, synthetic_df):
         """Tests must not overwrite the committed models/scaler.joblib."""
@@ -167,3 +171,78 @@ class TestModelTraining:
         # Should sum to ~1 per row
         row_sums = proba.sum(axis=1)
         np.testing.assert_allclose(row_sums, 1.0, atol=1e-6)
+
+
+# ─── Feature transform v2 ────────────────────────────────────────────────────
+
+def _raw(**overrides):
+    row = dict(zip(FEATURE_COLUMNS, [5, 0, 3, 12.0, 10.0, 14, 2, 0]))
+    row.update(overrides)
+    return [[row[c] for c in FEATURE_COLUMNS]]
+
+
+class TestModelInputs:
+    def test_shape_and_names(self):
+        assert model_inputs(_raw()).shape == (1, len(MODEL_INPUT_NAMES))
+
+    def test_nan_and_sentinel_latency_are_the_same(self):
+        """Training data has NaN, the app sends -1; both mean 'no latency'."""
+        nan = model_inputs(_raw(notif_resp_latency_mean_1h=np.nan,
+                                notif_resp_latency_median_1h=np.nan))
+        sentinel = model_inputs(_raw(notif_resp_latency_mean_1h=LATENCY_SENTINEL,
+                                     notif_resp_latency_median_1h=LATENCY_SENTINEL))
+        np.testing.assert_array_equal(nan, sentinel)
+        has = MODEL_INPUT_NAMES.index("has_notif_resp_latency")
+        assert nan[0, has] == 0.0
+        assert model_inputs(_raw())[0, has] == 1.0
+
+    def test_hour_wraps_around_midnight(self):
+        cols = [MODEL_INPUT_NAMES.index("hour_sin"), MODEL_INPUT_NAMES.index("hour_cos")]
+        h23 = model_inputs(_raw(hour_of_day=23))[0, cols]
+        h0 = model_inputs(_raw(hour_of_day=0))[0, cols]
+        h12 = model_inputs(_raw(hour_of_day=12))[0, cols]
+        assert np.linalg.norm(h23 - h0) < np.linalg.norm(h12 - h0)
+
+    def test_app_switch_rate_is_ignored(self):
+        np.testing.assert_array_equal(
+            model_inputs(_raw(app_switch_rate_1h=0)),
+            model_inputs(_raw(app_switch_rate_1h=9)),
+        )
+
+    def test_accepts_dataframe(self, synthetic_df):
+        X = model_inputs(synthetic_df)
+        assert X.shape == (len(synthetic_df), len(MODEL_INPUT_NAMES))
+        assert np.isfinite(X).all()
+
+
+class TestCrossValidation:
+    def test_reports_both_models(self, synthetic_df):
+        from phubb_free.model.train import cross_validate_by_user
+
+        result = preprocess(synthetic_df)
+        cv = cross_validate_by_user(result["X_all_raw"], result["y_all"], result["groups"])
+        for key in ("logistic_regression", "gradient_boosted_trees"):
+            assert 0.0 <= cv[key]["auc_mean"] <= 1.0
+            assert 0.0 <= cv[key]["best_f1_threshold"] <= 1.0
+            assert cv[key]["folds"] == 5
+
+
+class TestAppParity:
+    def test_metadata_inference_matches_sklearn(self, synthetic_df, tmp_path):
+        """export_app_assets' reference inference == the trained pipeline."""
+        from sklearn.linear_model import LogisticRegression
+
+        from phubb_free.export_app_assets import PARITY_RAW_ROWS, predict_from_metadata
+
+        result = preprocess(synthetic_df)
+        model = LogisticRegression(max_iter=1000).fit(result["X_train"], result["y_train"])
+        scaler = result["scaler"]
+        meta = {
+            "feature_transform": 2,
+            "scaler_mean": scaler.mean_.tolist(),
+            "scaler_scale": scaler.scale_.tolist(),
+            "weights": model.coef_.ravel().tolist(),
+            "bias": float(model.intercept_[0]),
+        }
+        expected = model.predict_proba(scaler.transform(model_inputs(PARITY_RAW_ROWS)))[:, 1]
+        np.testing.assert_allclose(predict_from_metadata(meta, PARITY_RAW_ROWS), expected, rtol=1e-9)
