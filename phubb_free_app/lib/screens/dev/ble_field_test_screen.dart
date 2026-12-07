@@ -25,6 +25,28 @@ const bool phubbDevTools = bool.fromEnvironment(
 /// classification and the live proximity verdict, and appends everything to a
 /// CSV together with the tester's ground-truth label. Protocol and analysis:
 /// docs/ble_field_test.md.
+/// People-count to use after the tester picks [situation]: `alone_home`
+/// means 0 and `with_*` at least 1, so a leftover count from the previous
+/// session cannot mislabel a new one. Other situations keep [current].
+int companionsForSituation(String situation, int current) {
+  if (situation == 'alone_home') return 0;
+  if (situation.startsWith('with_') && current == 0) return 1;
+  return current;
+}
+
+/// Warning shown when the situation and people count disagree (allowed,
+/// e.g. a friend arrives at home mid-session, but usually a slip).
+String? labelMismatch(String situation, int companions) {
+  if (situation == 'alone_home' && companions > 0) {
+    return "Situation is alone_home but People I'm with is $companions. "
+        'Only keep this if someone really joined you.';
+  }
+  if (situation.startsWith('with_') && companions == 0) {
+    return "Situation is $situation but People I'm with is 0.";
+  }
+  return null;
+}
+
 class BleFieldTestScreen extends StatefulWidget {
   const BleFieldTestScreen({super.key});
 
@@ -60,9 +82,24 @@ class _BleFieldTestScreenState extends State<BleFieldTestScreen> {
   ScanCycleResult? _lastResult;
   int _loggedRows = 0;
 
+  /// Latest adapter state. `FlutterBluePlus.adapterStateNow` stays
+  /// `unknown` until something listens to `adapterState`, so the screen
+  /// subscribes itself; otherwise every cycle is logged as Bluetooth off.
+  BluetoothAdapterState _adapterState = BluetoothAdapterState.unknown;
+  StreamSubscription<BluetoothAdapterState>? _adapterSub;
+
+  @override
+  void initState() {
+    super.initState();
+    _adapterSub = FlutterBluePlus.adapterState.listen((s) {
+      if (mounted) setState(() => _adapterState = s);
+    });
+  }
+
   @override
   void dispose() {
     _running = false;
+    _adapterSub?.cancel();
     FlutterBluePlus.stopScan();
     super.dispose();
   }
@@ -84,6 +121,34 @@ class _BleFieldTestScreenState extends State<BleFieldTestScreen> {
     setState(() => _error = null);
     if (!await FlutterBluePlus.isSupported) {
       setState(() => _error = 'Bluetooth LE is not supported on this device.');
+      return;
+    }
+    if (_adapterState == BluetoothAdapterState.unknown) {
+      _adapterState = await FlutterBluePlus.adapterState
+          .firstWhere((s) => s != BluetoothAdapterState.unknown)
+          .timeout(
+            const Duration(seconds: 3),
+            onTimeout: () => BluetoothAdapterState.unknown,
+          );
+    }
+    if (_adapterState != BluetoothAdapterState.on) {
+      setState(
+        () => _error =
+            'Bluetooth is ${_adapterState.name}. Turn it on and try again.',
+      );
+      return;
+    }
+    // startScan asks for Nearby devices if needed; do it once up front so
+    // the prompt appears now and a refusal stops the session clearly.
+    try {
+      await FlutterBluePlus.startScan(timeout: const Duration(seconds: 1));
+      await FlutterBluePlus.isScanning.where((s) => !s).first;
+    } catch (e) {
+      setState(
+        () => _error =
+            'Bluetooth scan not allowed ($e). Allow "Nearby devices" for '
+            'Phubb-Free in system Settings → Apps → Permissions.',
+      );
       return;
     }
     final now = DateTime.now();
@@ -128,7 +193,7 @@ class _BleFieldTestScreenState extends State<BleFieldTestScreen> {
   }
 
   Future<void> _runCycle(DateTime at) async {
-    final btOn = FlutterBluePlus.adapterStateNow == BluetoothAdapterState.on;
+    final btOn = _adapterState == BluetoothAdapterState.on;
     var adverts = <BleAdvert>[];
     if (btOn) {
       await FlutterBluePlus.startScan(timeout: _scanDuration);
@@ -203,7 +268,10 @@ class _BleFieldTestScreenState extends State<BleFieldTestScreen> {
                 ChoiceChip(
                   label: Text(s),
                   selected: _situation == s,
-                  onSelected: (_) => setState(() => _situation = s),
+                  onSelected: (_) => setState(() {
+                    _situation = s;
+                    _companions = companionsForSituation(s, _companions);
+                  }),
                 ),
             ],
           ),
@@ -225,6 +293,10 @@ class _BleFieldTestScreenState extends State<BleFieldTestScreen> {
               ),
             ],
           ),
+          if (labelMismatch(_situation, _companions) case final warning?) ...[
+            const SizedBox(height: 8),
+            Text(warning, style: TextStyle(color: scheme.error)),
+          ],
           const SizedBox(height: 16),
           FilledButton.icon(
             onPressed: _running ? _stop : _start,
